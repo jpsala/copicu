@@ -16,7 +16,9 @@ Referencias de entrada: [desarrollo](../DEVELOPMENT.md), [decisiones anteriores]
 
 ## Distribución Vigente
 
-Stable/latest: [v0.5.11](https://github.com/jpsala/copicu/releases/tag/v0.5.11), publicado
+Corte estable actual: [v0.5.12](https://github.com/jpsala/copicu/releases/tag/v0.5.12), OCR local de imágenes. NSIS x64, firma updater y manifest verificados. El OCR es opcional: requiere Tesseract instalado por separado en cada PC. El instalador habitual no agrega el motor ni modifica los modelos de idioma. Ver [README](../../README.md#new-in-v0512-local-image-ocr) y [notas del corte](../releases/v0.5.12.md). El nuevo campo de SQLite no se puede abrir con un binario anterior sin restaurar una copia del perfil previo.
+
+Anterior estable: [v0.5.11](https://github.com/jpsala/copicu/releases/tag/v0.5.11), publicado
 `2026-10-22T15:13:25Z` desde source/tag inmutable
 `f552a1581e5393a2def3df61b17b1b8479042cd9`. Apertura sin espera fija ni refresh
 duplicado, tags indexados, catálogos después de primera página y lector WAL

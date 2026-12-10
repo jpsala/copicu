@@ -623,6 +623,8 @@ const BUILTIN_ACTIONS = {
   joinSelected: "builtin.joinSelected",
   queueSelectedBottomToTop: "builtin.queueSelectedBottomToTop",
   openUrl: "builtin.openUrl",
+  extractImageText: "builtin.extractImageText",
+  copyImageText: "builtin.copyImageText",
 } as const;
 
 const NEW_ITEM_ACTION: ActionDefinition = {
@@ -913,8 +915,13 @@ function countMarkedHistoryItems() {
   return invoke<number>("count_marked_history_items");
 }
 
+function isImageOcrAction(id: string) {
+  return id === BUILTIN_ACTIONS.extractImageText || id === BUILTIN_ACTIONS.copyImageText;
+}
+
 function runHostAction(request: RunActionRequest) {
-  return invoke<ActionRunResult>("run_action", { request });
+  const command = isImageOcrAction(request.actionId) ? "run_image_ocr_action" : "run_action";
+  return invoke<ActionRunResult>(command, { request });
 }
 
 function handleCompoundHotkeyStep(shortcut: string) {
@@ -982,8 +989,8 @@ function getMetadataSelectionSnapshot(itemIds: number[]) {
   });
 }
 
-function openItemPreview(itemId: number) {
-  return invoke<boolean>("open_item_preview", { request: { itemId } });
+function openItemPreview(itemId: number, showOcr = false) {
+  return invoke<boolean>("open_item_preview", { request: { itemId, ...(showOcr ? { showOcr } : {}) } });
 }
 
 function toggleItemPreview(itemId: number) {
@@ -4586,6 +4593,10 @@ function App() {
         return;
       }
 
+      const extractedItemId = action.id === BUILTIN_ACTIONS.extractImageText ? contextItems[0]?.id : undefined;
+      const stillOnExtractedItem = () => extractedItemId === undefined || (
+        selectedItemIdRef.current === extractedItemId && document.hasFocus()
+      );
       try {
         setActionError(null);
         setOpenItemMenu(null);
@@ -4621,7 +4632,12 @@ function App() {
         } else {
           await refreshAppliedHistory({ showPending: false });
         }
-        focusSearch();
+        if (stillOnExtractedItem()) {
+          focusSearch();
+          if (extractedItemId !== undefined) {
+            void openItemPreview(extractedItemId, true).catch(() => undefined);
+          }
+        }
       } catch (error) {
         const message = String(error);
         setActionError(message);
@@ -4631,7 +4647,7 @@ function App() {
           tone: "danger",
           durationMs: STICKY_TOAST_DURATION_MS,
         });
-        focusSearch();
+        if (stillOnExtractedItem()) focusSearch();
       }
     },
     [
@@ -4649,6 +4665,15 @@ function App() {
       const shortcut = shortcutFromKeyboardEvent(keyboardEvent);
       if (!shortcut) {
         return false;
+      }
+
+      if (shortcut === normalizeShortcutString(settings.picker.imageOcrShortcut) && selectedItem?.content_kind === "image") {
+        const ocr = actionDefinitions.find((candidate) => candidate.id === BUILTIN_ACTIONS.extractImageText);
+        if (ocr && actionRunnableForTrigger(ocr, "localShortcut", [selectedItem])) {
+          keyboardEvent.preventDefault();
+          if (!keyboardEvent.repeat) void runActionDefinition(ocr, [selectedItem], "localShortcut", shortcut);
+          return true;
+        }
       }
 
       const action = actionDefinitions.find((candidate) => {
@@ -4673,7 +4698,7 @@ function App() {
       void runActionDefinition(action, effectiveSelection, "localShortcut", shortcut);
       return true;
     },
-    [actionDefinitions, effectiveSelection, runActionDefinition],
+    [actionDefinitions, effectiveSelection, runActionDefinition, selectedItem, settings.picker.imageOcrShortcut],
   );
 
   const runBuiltinAction = useCallback(
@@ -9192,7 +9217,7 @@ function itemMenuRegistryActions(
       return false;
     }
     if (action.source === "builtin") {
-      if (items.length <= 1 || action.id === BUILTIN_ACTIONS.joinSelected) {
+      if ((items.length <= 1 && !isImageOcrAction(action.id)) || action.id === BUILTIN_ACTIONS.joinSelected) {
         return false;
       }
     } else if (action.source !== "script") {

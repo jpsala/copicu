@@ -67,6 +67,7 @@ export type AppSettings = {
     pasteNextShortcut: string;
     launchOnStartup: boolean;
     captureEnabled: boolean;
+    autoImageOcr: boolean;
   };
   autoUpdate: {
     enabled: boolean;
@@ -85,6 +86,7 @@ export type AppSettings = {
     settingsShortcut: string;
     previewShortcut: string;
     externalEditorShortcut: string;
+    imageOcrShortcut: string;
   };
   history: {
     retentionCount: number;
@@ -125,6 +127,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     pasteNextShortcut: "Ctrl+Alt+F11",
     launchOnStartup: false,
     captureEnabled: true,
+    autoImageOcr: false,
   },
   autoUpdate: {
     enabled: true,
@@ -143,6 +146,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     settingsShortcut: "Ctrl+,",
     previewShortcut: "Alt+Enter",
     externalEditorShortcut: "",
+    imageOcrShortcut: "",
   },
   history: {
     retentionCount: 0,

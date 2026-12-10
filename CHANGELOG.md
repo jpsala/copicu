@@ -4,6 +4,19 @@ All notable changes to Copicu are documented here.
 
 ## [Unreleased]
 
+## [0.5.12] - 2026-12-10
+
+- Add local OCR for image clips. Manual extraction stores searchable text on
+  the original item and copies it to the Windows clipboard.
+- Add **Extracted text** to image previews, with actions to copy the saved
+  result or run recognition again.
+- Add an optional picker-local shortcut and opt-in automatic OCR for new
+  captures. Automatic recognition never changes the clipboard.
+- OCR needs a separate Tesseract installation with English language data;
+  Spanish is used when its language data is available. Windows NSIS does not
+  install either dependency. No cloud OCR or sync of OCR text is included.
+  [Release notes](docs/releases/v0.5.12.md).
+
 ## [0.5.11] - 2026-10-22
 
 - Load the picker with less duplicated work: indexed tag counts, coalesced

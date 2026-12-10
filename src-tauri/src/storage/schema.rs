@@ -535,5 +535,6 @@ pub(super) const MIGRATIONS_SLICE: &[M<'_>] = &[
         MAX(COALESCE(last_copied_at_unix_ms, created_at_unix_ms), COALESCE(last_received_at_unix_ms, 0)) DESC, id DESC);
     "#,
     ),
+    M::up("ALTER TABLE clipboard_items ADD COLUMN ocr_text TEXT;"),
 ];
 pub(super) const MIGRATIONS: Migrations<'_> = Migrations::from_slice(MIGRATIONS_SLICE);

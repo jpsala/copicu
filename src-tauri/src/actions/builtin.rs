@@ -8,6 +8,8 @@ pub(super) const JOIN_SELECTED_ID: &str = "builtin.joinSelected";
 pub(super) const OPEN_URL_ID: &str = "builtin.openUrl";
 pub(super) const QUEUE_SELECTED_BOTTOM_TO_TOP_ID: &str = "builtin.queueSelectedBottomToTop";
 pub(super) const CLEAR_PASTE_QUEUE_ID: &str = "builtin.clearPasteQueue";
+pub(super) const EXTRACT_IMAGE_TEXT_ID: &str = "builtin.extractImageText";
+pub(super) const COPY_IMAGE_TEXT_ID: &str = "builtin.copyImageText";
 pub(super) const SHARED_SEND_ACTIVE_ID: &str = "builtin.sharedSendActive";
 pub(super) const SHARED_SEND_CLIPBOARD_ID: &str = "builtin.sharedSendClipboard";
 
@@ -126,6 +128,18 @@ pub(super) fn builtin_actions() -> Vec<ActionDefinition> {
             diagnostics: Vec::new(),
             logging: None,
         },
+        image_ocr_action(
+            EXTRACT_IMAGE_TEXT_ID,
+            "Extract & copy text (local OCR)",
+            "Save text on the selected image and copy it to the clipboard. Runs on this PC.",
+            &["history:read-content", "history:write", "clipboard:write"],
+        ),
+        image_ocr_action(
+            COPY_IMAGE_TEXT_ID,
+            "Copy OCR text",
+            "Copy previously extracted text without changing the image item.",
+            &["history:read-content", "clipboard:write"],
+        ),
     ];
     #[cfg(feature = "shared-clipboard")]
     actions.extend([
@@ -147,6 +161,80 @@ pub(super) fn builtin_actions() -> Vec<ActionDefinition> {
         ),
     ]);
     actions
+}
+
+fn image_ocr_action(
+    id: &str,
+    title: &str,
+    description: &str,
+    capabilities: &[&str],
+) -> ActionDefinition {
+    ActionDefinition {
+        id: id.into(),
+        title: title.into(),
+        description: description.into(),
+        shortcut: None,
+        triggers: if id == EXTRACT_IMAGE_TEXT_ID {
+            vec![Trigger::ItemMenu, Trigger::CommandPalette, Trigger::LocalShortcut]
+        } else {
+            vec![Trigger::ItemMenu, Trigger::CommandPalette]
+        },
+        input: ActionInput {
+            source: ActionInputSource::PickerSelection,
+            selection: SelectionRequirement::One,
+            kinds: Some(vec![ClipKind::Image]),
+            mime: None,
+            query: None,
+        },
+        capabilities: capabilities.iter().map(|s| (*s).into()).collect(),
+        builtin: true,
+        source: ActionSource::Builtin,
+        script: None,
+        diagnostics: Vec::new(),
+        logging: None,
+    }
+}
+
+#[cfg(not(test))]
+pub(super) fn run_image_ocr<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    storage: &crate::storage::AppStorage,
+    suppression: &crate::clipboard::SelfWriteSuppression,
+    request: &super::RunActionRequest,
+) -> Result<String, String> {
+    use tauri::Emitter;
+    use tauri_plugin_clipboard_manager::ClipboardExt;
+
+    if !matches!(
+        request.context.trigger,
+        Trigger::ItemMenu | Trigger::CommandPalette | Trigger::LocalShortcut
+    ) {
+        return Err("Run OCR from the picker or image preview.".into());
+    }
+    let id = require_one_selected(&request.context)?;
+    let extracted = request.action_id == EXTRACT_IMAGE_TEXT_ID;
+    let (text, english_only) = if extracted {
+        let output = crate::image_ocr::extract_for_item(storage, id)?;
+        let _ = app.emit(crate::HISTORY_CHANGED_EVENT, serde_json::json!({ "itemIds": [id] }));
+        (output.text, output.english_only)
+    } else {
+        (storage.read_image_ocr_text(id)?, false)
+    };
+    let hash = crate::storage::hash_text(&text);
+    suppression.suppress_hash(hash.clone());
+    if app.clipboard().write_text(text).is_err() {
+        suppression.clear_if_hash(&hash);
+        return Err(if extracted {
+            "Text saved on the image, but could not be copied to the clipboard."
+        } else {
+            "Could not copy OCR text to the clipboard."
+        }.into());
+    }
+    Ok(match (extracted, english_only) {
+        (true, true) => "Text saved and copied (English model only).",
+        (true, false) => "Text saved and copied.",
+        _ => "OCR text copied.",
+    }.into())
 }
 
 #[cfg(feature = "shared-clipboard")]

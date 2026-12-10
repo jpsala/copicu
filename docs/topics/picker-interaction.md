@@ -165,7 +165,8 @@ Filtrar:
 - Escribir filtra resultados inmediatamente.
 - La accion se conceptualiza como filtro sobre el historial paginado, no como busqueda separada en memoria.
 - Scope actual: texto normalizado, titulo, tags, notas, MIME/tipo y fechas.
-- Scope futuro: source app/window, dominio de URL, OCR de imagenes y metadata AI.
+- En el [piloto de OCR local](../tracks/image-ocr.md), el texto extraído de una imagen se busca como contenido en el filtro del historial; la imagen sigue siendo el ítem original. No forma parte de Find.
+- Scope futuro: source app/window, dominio de URL y metadata AI.
 
 Query syntax actual 2026-06-05:
 

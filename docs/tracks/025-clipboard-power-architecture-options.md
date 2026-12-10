@@ -46,7 +46,7 @@ Cada opción debe pasar por decisión y, si es grande, spec antes de implementac
 | Perfiles de paste por aplicación destino | `027-destination-paste-profiles.md` | paste-to-previous-window más confiable |
 | Vault seguro y políticas sensibles | `020-secure-clips-password.md` | clips cifrados, auto-lock y redaction |
 | Paste Queue | `019-paste-queue.md` | flujos secuenciales y formularios |
-| OCR y enrichment local | `specs/008-clipboard-enrichment/` | búsqueda de imágenes y metadata derivada |
+| OCR y enrichment local | [OCR de imágenes](image-ocr.md) | búsqueda de imágenes y metadata derivada |
 | Escenarios activos y metadata contextual | `028-active-scenarios-metadata.md` | trabajar dentro de cliente/proyecto/tarea con comportamiento explícito |
 | Sync cifrado y plugins más amplios | sin track dedicado | portabilidad o extensibilidad solo con necesidad real |
 

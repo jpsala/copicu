@@ -154,7 +154,7 @@ Una action tiene:
 - Extract todos.
 - Add tags/metadata.
 - Summarize clip, cuando AI esté habilitada.
-- OCR/caption image, más adelante.
+- [OCR de imágenes](image-ocr.md): Action local primero y proveedor de nube manual después. Caption queda fuera de este trabajo.
 
 ## Relación Con Plugins
 

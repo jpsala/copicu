@@ -231,6 +231,7 @@ pub struct ItemPreviewPayload {
     pub width: Option<i64>,
     pub height: Option<i64>,
     pub title: Option<String>,
+    pub show_ocr: bool,
 }
 
 impl From<HistoryItem> for ItemPreviewPayload {
@@ -244,6 +245,7 @@ impl From<HistoryItem> for ItemPreviewPayload {
             width: item.width,
             height: item.height,
             title: item.title,
+            show_ocr: false,
         }
     }
 }
@@ -950,6 +952,8 @@ pub struct GeneralSettings {
     pub launch_on_startup: bool,
     #[serde(default = "default_capture_enabled")]
     pub capture_enabled: bool,
+    #[serde(default)]
+    pub auto_image_ocr: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -995,6 +999,8 @@ pub struct PickerSettings {
     pub preview_shortcut: String,
     #[serde(default)]
     pub external_editor_shortcut: String,
+    #[serde(default)]
+    pub image_ocr_shortcut: String,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -1321,6 +1327,7 @@ impl Default for AppSettings {
                 paste_next_shortcut: default_paste_next_shortcut(),
                 launch_on_startup: false,
                 capture_enabled: default_capture_enabled(),
+                auto_image_ocr: false,
             },
             auto_update: AutoUpdateSettings::default(),
             picker: PickerSettings {
@@ -1336,6 +1343,7 @@ impl Default for AppSettings {
                 settings_shortcut: default_settings_shortcut(),
                 preview_shortcut: default_preview_shortcut(),
                 external_editor_shortcut: String::new(),
+                image_ocr_shortcut: String::new(),
             },
             history: HistorySettings {
                 retention_count: UNLIMITED_HISTORY_LIMIT,
@@ -3158,6 +3166,66 @@ impl AppStorage {
             .map_err(|error| format!("failed to read blob {}: {error}", path.display()))
     }
 
+    pub(crate) fn read_blob_for_item_up_to(
+        &self,
+        item: &HistoryItem,
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, String> {
+        use std::io::Read;
+        let path = item.blob_path.as_deref().ok_or("Image file is missing.")?;
+        let path = self.resolve_relative_blob_path(path)?;
+        let file = std::fs::File::open(path).map_err(|_| "Could not open the image file.")?;
+        let mut bytes = Vec::new();
+        file.take((max_bytes + 1) as u64)
+            .read_to_end(&mut bytes)
+            .map_err(|_| "Could not read the image file.")?;
+        if bytes.len() > max_bytes {
+            return Err("The image exceeds the local OCR size limit (32 MiB).".into());
+        }
+        Ok(bytes)
+    }
+
+    pub(crate) fn save_image_ocr_text(&self, item: &HistoryItem, text: &str) -> Result<(), String> {
+        if text.trim().is_empty() || text.len() > crate::image_ocr::MAX_TEXT_BYTES || text.contains('\0') {
+            return Err("Invalid OCR text.".into());
+        }
+        let conn = self.conn.lock().map_err(|_| "sqlite connection mutex poisoned")?;
+        let changed = conn
+            .execute(
+                "UPDATE clipboard_items SET ocr_text = ?1
+                 WHERE id = ?2 AND normalized_hash = ?3 AND content_kind = 'image'",
+                params![text, item.id, item.normalized_hash],
+            )
+            .map_err(|_| "Could not save OCR text on the image.")?;
+        if changed != 1 {
+            return Err("The image changed or was deleted before OCR finished.".into());
+        }
+        self.bump_mutation_epoch();
+        Ok(())
+    }
+
+    pub(crate) fn image_auto_ocr_enabled(&self) -> Result<bool, String> {
+        let conn = self.conn.lock().map_err(|_| "sqlite connection mutex poisoned")?;
+        let settings = settings_from_conn(&conn)?;
+        Ok(settings.general.capture_enabled && settings.general.auto_image_ocr)
+    }
+
+    pub(crate) fn image_ocr_text(&self, id: i64) -> Result<Option<String>, String> {
+        let conn = self.conn.lock().map_err(|_| "sqlite connection mutex poisoned")?;
+        conn.query_row(
+            "SELECT ocr_text FROM clipboard_items WHERE id = ?1 AND content_kind = 'image' AND ocr_text IS NOT NULL",
+            [id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|_| "Could not read saved OCR text.".into())
+    }
+
+    pub(crate) fn read_image_ocr_text(&self, id: i64) -> Result<String, String> {
+        self.image_ocr_text(id)?
+            .ok_or_else(|| "No saved OCR text. Run Extract & copy text (local OCR) first.".into())
+    }
+
     pub fn get_item_preview(&self, id: i64) -> Result<ItemPreviewPayload, String> {
         self.get_item(id).map(ItemPreviewPayload::from)
     }
@@ -4726,7 +4794,7 @@ fn attach_search_matches(
     let text_expr = if include_content { "NULL" } else { "text" };
     let sql = format!(
         "SELECT id, {text_expr}, title, notes, tags, mime_primary, content_kind,
-                context_search_text
+                context_search_text, ocr_text
          FROM clipboard_items
          WHERE id IN ({placeholders})"
     );
@@ -4770,6 +4838,13 @@ fn attach_search_matches(
             items[index].text.as_str()
         } else {
             optional_text(1)?.unwrap_or("")
+        };
+        let searchable_content;
+        let content = if let Some(ocr) = optional_text(8)? {
+            searchable_content = format!("{content}\n{ocr}");
+            searchable_content.as_str()
+        } else {
+            content
         };
         let evidence = matcher.matches(
             content,
@@ -9500,6 +9575,68 @@ mod tests {
     }
 
     #[test]
+    fn image_ocr_is_searchable_without_changing_original_payload_or_notes() {
+        let storage = test_storage_with_migrations();
+        insert_test_image_item(&storage, 1, 30_000, "missing.png", "missing-thumb.png");
+        insert_test_text_item(&storage, 2, 30_001, "other item");
+        storage.conn.lock().unwrap().execute(
+            "UPDATE clipboard_items SET notes = 'my own notes' WHERE id = 1",
+            [],
+        ).unwrap();
+
+        let original = storage.get_item(1).unwrap();
+        let token = "Kiwilamp 765432";
+        assert!(storage.read_image_ocr_text(1).is_err());
+        assert!(storage.save_image_ocr_text(&storage.get_item(2).unwrap(), token).is_err());
+        assert!(storage.search(token).unwrap().is_empty());
+        storage.save_image_ocr_text(&original, token).unwrap();
+        assert_eq!(storage.read_image_ocr_text(1).unwrap(), token);
+        assert!(storage.save_image_ocr_text(&original, " ").is_err());
+        assert_eq!(storage.read_image_ocr_text(1).unwrap(), token);
+
+        let found = storage.list_page(HistoryPageRequest {
+            query: "kind:image Kiwilamp".to_string(),
+            cursor: None,
+            limit: Some(10),
+        }).unwrap();
+        assert_eq!(ids(&found.items), vec![1]);
+        assert!(found.items[0].search_matches.iter().any(|entry| entry.matched == "Kiwilamp"));
+        assert!(storage.search("in:-content Kiwilamp").unwrap().is_empty());
+        assert!(storage.search("notes:Kiwilamp").unwrap().is_empty());
+        let saved = storage.get_item(1).unwrap();
+        assert_eq!(saved.notes.as_deref(), Some("my own notes"));
+        assert_eq!(saved.text, original.text);
+        assert_eq!(saved.blob_path, original.blob_path);
+        assert_eq!(saved.normalized_hash, original.normalized_hash);
+
+        storage.delete_item(1).unwrap();
+        assert!(storage.read_image_ocr_text(1).is_err());
+        assert!(storage.save_image_ocr_text(&original, token).is_err());
+        assert!(storage.search("Kiwilamp").unwrap().is_empty());
+    }
+
+    #[test]
+    fn automatic_image_ocr_skips_when_off_paused_or_already_recognized() {
+        let storage = test_storage_with_migrations();
+        insert_test_image_item(&storage, 1, 30_000, "missing.png", "missing-thumb.png");
+        assert!(!storage.image_auto_ocr_enabled().unwrap());
+        assert!(!crate::image_ocr::extract_after_capture(&storage, 1).unwrap());
+
+        let mut settings = AppSettings::default();
+        settings.general.auto_image_ocr = true;
+        settings.general.capture_enabled = false;
+        persist_settings_to_conn(&storage.conn.lock().unwrap(), &settings).unwrap();
+        assert!(!crate::image_ocr::extract_after_capture(&storage, 1).unwrap());
+
+        settings.general.capture_enabled = true;
+        persist_settings_to_conn(&storage.conn.lock().unwrap(), &settings).unwrap();
+        assert!(storage.image_auto_ocr_enabled().unwrap());
+        storage.save_image_ocr_text(&storage.get_item(1).unwrap(), "saved test text").unwrap();
+        assert!(!crate::image_ocr::extract_after_capture(&storage, 1).unwrap());
+        assert_eq!(storage.read_image_ocr_text(1).unwrap(), "saved test text");
+    }
+
+    #[test]
     fn list_page_applies_excluded_scope_field_union() {
         let storage = test_storage_with_migrations();
         for (id, created_at, text, title, notes) in [
@@ -10297,8 +10434,9 @@ mod tests {
     #[test]
     fn scenario_query_migration_preserves_existing_scenarios_and_saved_views() {
         let mut conn = Connection::open_in_memory().expect("in-memory sqlite should open");
+        // This fixture needs the v14 schema, before scenarios stopped referencing saved views.
         let migrations_before_independent_scenarios =
-            Migrations::from_slice(&MIGRATIONS_SLICE[..MIGRATIONS_SLICE.len() - 5]);
+            Migrations::from_slice(&MIGRATIONS_SLICE[..14]);
         migrations_before_independent_scenarios
             .to_latest(&mut conn)
             .expect("legacy scenario migrations should run");

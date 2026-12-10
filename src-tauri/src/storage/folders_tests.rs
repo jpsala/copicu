@@ -16,7 +16,8 @@ fn migration_preserves_legacy_clip_and_tag_in_root() {
     drop(storage);
     std::fs::remove_file(&path).unwrap();
     let mut conn = Connection::open(&path).unwrap();
-    Migrations::from_slice(&MIGRATIONS_SLICE[..MIGRATIONS_SLICE.len() - 2]).to_latest(&mut conn).unwrap();
+    // v17 precedes the folders schema.
+    Migrations::from_slice(&MIGRATIONS_SLICE[..17]).to_latest(&mut conn).unwrap();
     conn.execute("INSERT INTO clipboard_items(content_kind,text,normalized_hash,created_at_unix_ms,last_used_at_unix_ms) VALUES ('text','legacy','legacy-folder-hash',1,1)", []).unwrap();
     let id = conn.last_insert_rowid();
     conn.execute("INSERT INTO tags(slug,label,created_at_unix_ms,updated_at_unix_ms) VALUES ('legacy/tag','Legacy/Tag',1,1)", []).unwrap();
@@ -101,7 +102,8 @@ fn folder_move_collisions_and_failed_copy_are_atomic() {
 #[test]
 fn folder_dedupe_migration_preserves_ids_metadata_and_database_constraints() {
     let mut conn=Connection::open_in_memory().unwrap();
-    Migrations::from_slice(&MIGRATIONS_SLICE[..MIGRATIONS_SLICE.len()-1]).to_latest(&mut conn).unwrap();
+    // v18 has folders but still uses the legacy global hash index.
+    Migrations::from_slice(&MIGRATIONS_SLICE[..18]).to_latest(&mut conn).unwrap();
     conn.execute("INSERT INTO folders(id,name) VALUES(7,'Original')",[]).unwrap();
     conn.execute("INSERT INTO clipboard_items(id,content_kind,text,normalized_hash,created_at_unix_ms,last_used_at_unix_ms,folder_id,title,notes) VALUES(42,'text','synthetic','hash',1,2,7,'title','notes')",[]).unwrap();
     MIGRATIONS.to_latest(&mut conn).unwrap();

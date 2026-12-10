@@ -1343,8 +1343,11 @@ impl From<SearchPlanMissingV1> for HasFilter {
     }
 }
 
+// OCR participates in content search, but never replaces the original clip payload.
+const SEARCHABLE_CONTENT: &str = "(COALESCE(text, '') || COALESCE(char(10) || ocr_text, ''))";
+
 const ALL_TEXT_FIELDS: &[&str] = &[
-    "COALESCE(text, '')",
+    SEARCHABLE_CONTENT,
     "COALESCE(title, '')",
     "COALESCE(notes, '')",
     "COALESCE(tags, '')",
@@ -1355,7 +1358,7 @@ const ALL_TEXT_FIELDS: &[&str] = &[
 
 fn text_scope_fields(scope: SearchPlanTextScopeV1) -> &'static [&'static str] {
     match scope {
-        SearchPlanTextScopeV1::Content => &["COALESCE(text, '')"],
+        SearchPlanTextScopeV1::Content => &[SEARCHABLE_CONTENT],
         SearchPlanTextScopeV1::Metadata => &[
             "COALESCE(title, '')",
             "COALESCE(notes, '')",
@@ -1655,15 +1658,7 @@ fn push_text_like_clause(
 }
 
 fn push_text_regex_clause(clauses: &mut Vec<String>, params: &mut Vec<Value>, pattern: &str) {
-    let fields = [
-        "COALESCE(text, '')",
-        "COALESCE(title, '')",
-        "COALESCE(notes, '')",
-        "COALESCE(tags, '')",
-        "COALESCE(mime_primary, '')",
-        "content_kind",
-        "COALESCE(context_search_text, '')",
-    ];
+    let fields = ALL_TEXT_FIELDS;
     clauses.push(format!(
         "({})",
         fields

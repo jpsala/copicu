@@ -39,12 +39,12 @@ All public demo assets use synthetic data; no maintainer clipboard history is in
 
 Current release:
 
-- [v0.5.11](https://github.com/jpsala/copicu/releases/tag/v0.5.11)
-- Asset: `Copicu_0.5.11_x64-setup.exe`
+- [v0.5.12](https://github.com/jpsala/copicu/releases/tag/v0.5.12)
+- [Download `Copicu_0.5.12_x64-setup.exe`](https://github.com/jpsala/copicu/releases/download/v0.5.12/Copicu_0.5.12_x64-setup.exe)
 - Windows x64 NSIS installer
-- SHA256: `961CA90000680D42FB8F9DBA48C2518788200DAC3CCAFD20DEC4A013298CEA29`
+- SHA256: `D456C8EAEA5120F2CDE62D1361FA189ABE4C1F15AC9ED53549F947797B012C7B`
 
-Faster picker opening, indexed tag counts and bounded WAL feed reads isolated from capture and retention.
+Local image OCR with a searchable text preview, configurable shortcut, and optional automatic recognition. [OCR setup on each PC](#new-in-v0512-local-image-ocr) requires Tesseract separately.
 
 Copicu is used daily by its maintainer, but it is still alpha software. Windows may show SmartScreen or Defender warnings for a young/unsigned desktop app that monitors clipboard and keyboard shortcuts. Verify downloads from GitHub Releases and the published SHA256.
 
@@ -105,6 +105,37 @@ Copicu is early-stage, but the core is functional:
 - use a command palette and local/global shortcut routes;
 - optionally use AI-assisted search/actions and a standalone conversational assistant when configured by the user;
 - show Markdown output windows for generated summaries, reports, drafts, or script results.
+
+### New In v0.5.12: Local Image OCR
+
+Copicu can save searchable text on an image in history without changing the
+image, its notes or its tags. The OCR engine runs on your PC. Copicu does not
+send the image to an API or sync the extracted text.
+
+**Set up OCR on each Windows PC:** Install [Tesseract OCR for
+Windows](https://tesseract-ocr.github.io/tessdoc/Installation.html#windows)
+separately, with the English language data. Copicu looks for
+`Tesseract-OCR\tesseract.exe` under Windows Program Files (normally
+`C:\Program Files\Tesseract-OCR`), with `eng.traineddata` in `tessdata`.
+Add `spa.traineddata` in the same folder for English and Spanish recognition.
+The Copicu installer and updater do not install Tesseract or the language files.
+You can still use all non-OCR features without Tesseract.
+
+- **Extract and copy:** Select an image in the picker, then `Ctrl+K` →
+  **Extract & copy text (local OCR)**. Copicu saves the text on the image and
+  writes it to the clipboard. Enter a recognized word in the history search to
+  find that same item, for example `kind:image KIWI`.
+- **View or copy the saved result:** Open **Preview** (default `Alt+Enter`) and
+  switch from **Image** to **Extracted text**. **Copy text** uses the saved
+  result without running OCR again.
+- **Configure a shortcut:** Under **Settings → Hotkeys**, set **Image OCR
+  shortcut**, for example `Ctrl+Alt+O`. It applies to the active image in the picker.
+- **Recognize new images automatically:** In **Settings → General**, turn on
+  **Extract text automatically from new images**. It is off by default and
+  doesn't open windows, change the clipboard or scan your previous history.
+
+Small or low-contrast text can be misread; compare numbers and IDs with the
+image. See [v0.5.12 release notes](docs/releases/v0.5.12.md).
 
 ### New In v0.5.11
 

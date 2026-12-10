@@ -6,11 +6,12 @@ import Plus from "lucide-react/dist/esm/icons/plus.mjs";
 import RotateCcw from "lucide-react/dist/esm/icons/rotate-ccw.mjs";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { UiAlert, UiIconButton, UiTooltip } from "../ui/controls";
+import { UiAlert, UiButton, UiIconButton, UiTooltip } from "../ui/controls";
 import { CustomWindowFrame } from "../ui/window/CustomWindowFrame";
 import { localPreviewImageSource } from "../shared/previewMedia";
 
 const ITEM_PREVIEW_OPEN_EVENT = "copicu://item-preview/open";
+const HISTORY_CHANGED_EVENT = "copicu://history/changed";
 const MIN_ZOOM = 0.25;
 const MAX_ZOOM = 8;
 const ZOOM_STEP = 0.25;
@@ -24,7 +25,10 @@ type ItemPreviewPayload = {
   width: number | null;
   height: number | null;
   title: string | null;
+  showOcr?: boolean;
 };
+
+type OcrActionResult = { status: "completed" | "failed"; message: string };
 
 type PanPoint = { x: number; y: number };
 
@@ -39,6 +43,14 @@ export function ItemPreviewWindowApp() {
   const [error, setError] = useState<string | null>(null);
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState<PanPoint>({ x: 0, y: 0 });
+  const [showOcr, setShowOcr] = useState(false);
+  const [ocrText, setOcrText] = useState<string | null | undefined>(undefined);
+  const [ocrRevision, setOcrRevision] = useState(0);
+  const [ocrError, setOcrError] = useState<string | null>(null);
+  const [ocrLoadError, setOcrLoadError] = useState<string | null>(null);
+  const [ocrMessage, setOcrMessage] = useState<string | null>(null);
+  const [ocrBusy, setOcrBusy] = useState(false);
+  const previewGeneration = useRef(0);
   const dragRef = useRef<{ pointerId: number; origin: PanPoint; start: PanPoint } | null>(null);
 
   const resetView = useCallback(() => {
@@ -50,7 +62,14 @@ export function ItemPreviewWindowApp() {
     if (!next) {
       return;
     }
+    previewGeneration.current += 1;
     setPayload(next);
+    setShowOcr(next.contentKind === "image" && next.showOcr === true);
+    setOcrText(undefined);
+    setOcrError(null);
+    setOcrLoadError(null);
+    setOcrMessage(null);
+    setOcrBusy(false);
     setFullImageUrl(null);
     setError(null);
     resetView();
@@ -119,6 +138,60 @@ export function ItemPreviewWindowApp() {
     };
   }, [payload]);
 
+  useEffect(() => {
+    if (!payload || payload.contentKind !== "image" || !showOcr || !isTauriRuntime()) return;
+    let active = true;
+    void invoke<string | null>("load_item_preview_ocr", { itemId: payload.itemId })
+      .then((text) => {
+        if (active) {
+          setOcrText(text);
+          setOcrLoadError(null);
+        }
+      })
+      .catch((failure) => {
+        if (active) {
+          setOcrText(null);
+          setOcrLoadError(String(failure));
+        }
+      });
+    return () => { active = false; };
+  }, [payload, showOcr, ocrRevision]);
+
+  useEffect(() => {
+    if (!payload || payload.contentKind !== "image" || !showOcr || !isTauriRuntime()) return;
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    void listen<{ itemIds?: number[] }>(HISTORY_CHANGED_EVENT, ({ payload: change }) => {
+      if (active && change?.itemIds?.includes(payload.itemId)) setOcrRevision((value) => value + 1);
+    }).then((cleanup) => { if (active) unlisten = cleanup; else cleanup(); });
+    return () => { active = false; unlisten?.(); };
+  }, [payload, showOcr]);
+
+  const runOcrAction = async (copyOnly: boolean) => {
+    if (!payload || ocrBusy) return;
+    const generation = previewGeneration.current;
+    setOcrBusy(true);
+    setOcrError(null);
+    setOcrMessage(null);
+    try {
+      const result = await invoke<OcrActionResult>("run_image_ocr_action", { request: {
+        actionId: copyOnly ? "builtin.copyImageText" : "builtin.extractImageText",
+        context: { trigger: "itemMenu", selectedItemIds: [payload.itemId], currentItemId: payload.itemId },
+      } });
+      if (result.status === "failed") throw new Error(result.message);
+      if (previewGeneration.current === generation) setOcrMessage(result.message);
+    } catch (failure) {
+      if (previewGeneration.current === generation) {
+        setOcrError(failure instanceof Error ? failure.message : String(failure));
+      }
+    } finally {
+      if (previewGeneration.current === generation) {
+        setOcrBusy(false);
+        if (!copyOnly) setOcrRevision((value) => value + 1);
+      }
+    }
+  };
+
   const setBoundedZoom = useCallback((next: number) => {
     setZoom(Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, next)));
   }, []);
@@ -164,7 +237,7 @@ export function ItemPreviewWindowApp() {
               <span>{payload.width} × {payload.height}px</span>
             ) : null}
           </div>
-          {payload?.contentKind === "image" ? (
+          {payload?.contentKind === "image" && !showOcr ? (
             <div className="item-preview-zoom-controls" aria-label="Image zoom controls">
               <UiTooltip label="Zoom out">
                 <UiIconButton aria-label="Zoom out" variant="default" onClick={() => setBoundedZoom(zoom - ZOOM_STEP)}>
@@ -185,10 +258,31 @@ export function ItemPreviewWindowApp() {
             </div>
           ) : null}
         </header>
-        {error ? <UiAlert className="item-preview-error" color="red" variant="light">{error}</UiAlert> : null}
+        {payload?.contentKind === "image" ? (
+          <div className="item-preview-mode" role="group" aria-label="Image preview view">
+            <UiButton size="compact-sm" variant={showOcr ? "subtle" : "light"} aria-pressed={!showOcr} onClick={() => setShowOcr(false)}>Image</UiButton>
+            <UiButton size="compact-sm" variant={showOcr ? "light" : "subtle"} aria-pressed={showOcr} onClick={() => setShowOcr(true)}>Extracted text</UiButton>
+          </div>
+        ) : null}
+        {error && !showOcr ? <UiAlert className="item-preview-error" color="red" variant="light">{error}</UiAlert> : null}
         <section className="item-preview-content" aria-label="Full item preview">
           {!payload ? (
             <p className="item-preview-empty">Hover an item to preview it.</p>
+          ) : payload.contentKind === "image" && showOcr ? (
+            <div className="item-preview-ocr">
+              <div className="item-preview-ocr-actions">
+                {ocrText ? <UiButton size="compact-sm" variant="light" disabled={ocrBusy} onClick={() => void runOcrAction(true)}>Copy text</UiButton> : null}
+                <UiButton size="compact-sm" variant={ocrText ? "default" : "light"} disabled={ocrBusy || ocrText === undefined} onClick={() => void runOcrAction(false)}>
+                  {ocrText ? "Extract & copy again" : "Extract & copy text"}
+                </UiButton>
+              </div>
+              {ocrError || ocrLoadError ? <UiAlert color="red" variant="light">{ocrError ?? ocrLoadError}</UiAlert> : null}
+              <div role="status" className="item-preview-ocr-status">
+                {ocrBusy ? "Working…" : ocrMessage ?? (ocrText === undefined ? "Loading extracted text…" : null)}
+              </div>
+              {ocrText ? <pre className="item-preview-ocr-text">{ocrText}</pre>
+                : ocrText === null && !ocrError && !ocrLoadError ? <p>No extracted text yet. Extracting saves it on this image and copies it to the clipboard.</p> : null}
+            </div>
           ) : payload.contentKind === "image" ? (
             <div
               className={`item-preview-image-stage${zoom > 1 ? " is-pannable" : ""}`}

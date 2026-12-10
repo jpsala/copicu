@@ -55,7 +55,7 @@ Flow:
 - User-defined rule DSL.
 - Automatic AI classification.
 - Arbitrary or user-defined metadata key/value schemas.
-- Image enrichment.
+- Image enrichment is out of scope for this text slice; see the separate [image OCR work](image-ocr.md).
 - AI enrichment.
 - Rule DSL or additional complex metadata storage.
 - Explicitly promoting generated metadata to manual.

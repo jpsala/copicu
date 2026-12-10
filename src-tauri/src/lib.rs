@@ -48,6 +48,7 @@ mod find;
 mod host;
 mod hotkeys;
 mod image_capture;
+mod image_ocr;
 mod markdown_output;
 mod paste_queue;
 mod picker_session;
@@ -1862,6 +1863,8 @@ fn assistant_quick_prompt(
 #[serde(rename_all = "camelCase")]
 struct OpenItemPreviewRequest {
     item_id: i64,
+    #[serde(default)]
+    show_ocr: bool,
 }
 
 #[derive(Clone, Copy, serde::Deserialize, serde::Serialize)]
@@ -2005,10 +2008,13 @@ async fn open_item_preview(
 ) -> Result<bool, String> {
     require_surface_window(&window, &[MAIN_WINDOW_LABEL], "open_item_preview")?;
     let storage = storage.inner().clone();
-    let payload =
-        tauri::async_runtime::spawn_blocking(move || storage.get_item_preview(request.item_id))
-            .await
-            .map_err(|error| format!("preview worker failed: {error}"))??;
+    let payload = tauri::async_runtime::spawn_blocking(move || {
+        let mut payload = storage.get_item_preview(request.item_id)?;
+        payload.show_ocr = request.show_ocr && payload.content_kind == "image";
+        Ok::<_, String>(payload)
+    })
+    .await
+    .map_err(|error| format!("preview worker failed: {error}"))??;
     dispatch_item_preview_open(app, payload);
     Ok(true)
 }
@@ -2697,6 +2703,10 @@ fn update_settings(
         &settings.picker.external_editor_shortcut,
         "external editor",
     )?;
+    settings.picker.image_ocr_shortcut = normalize_optional_single_shortcut(
+        &settings.picker.image_ocr_shortcut, "image OCR",
+    )?;
+    validate_image_ocr_shortcut(&storage, &settings)?;
     let current_settings = storage.get_settings()?;
     validate_inbox_shortcut(&app, &storage, &settings)?;
     validate_paste_next_shortcut(&app, &storage, &settings)?;
@@ -3091,6 +3101,40 @@ fn normalize_optional_single_shortcut(input: &str, label: &str) -> Result<String
         return Err(format!("unsupported {label} shortcut: {normalized}"));
     }
     Ok(normalized)
+}
+
+#[cfg(not(test))]
+fn validate_image_ocr_shortcut(
+    storage: &storage::AppStorage,
+    settings: &storage::AppSettings,
+) -> Result<(), String> {
+    let label = settings.picker.image_ocr_shortcut.as_str();
+    if label.is_empty() {
+        return Ok(());
+    }
+    let reserved = [
+        settings.general.global_shortcut.as_str(), settings.general.inbox_shortcut.as_str(),
+        settings.general.paste_next_shortcut.as_str(), settings.picker.pin_toggle_shortcut.as_str(),
+        settings.picker.settings_shortcut.as_str(), settings.picker.preview_shortcut.as_str(),
+        settings.picker.external_editor_shortcut.as_str(),
+        COMMAND_PALETTE_SHORTCUT_LABEL, METADATA_SHORTCUT_LABEL, ASSISTANT_SHORTCUT_LABEL,
+        ACTIVE_PREVIOUS_SHORTCUT_LABEL, ACTIVE_NEXT_SHORTCUT_LABEL,
+        "F2", "Ctrl+F2", "Shift+F2", "F6", "Ctrl+I", "Ctrl+D", "Ctrl+P", "Ctrl+Shift+L",
+        "Ctrl+C", "Ctrl+V", "Ctrl+X", "Ctrl+A", "Ctrl+N", "Ctrl+F", "Ctrl+Z", "Ctrl+Y", "Alt+S",
+    ];
+    if !label.contains('+') || label.starts_with("Shift+") ||
+        ["Enter", "Escape", "Tab", "Backspace", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "PageUp", "PageDown"].contains(&label.rsplit('+').next().unwrap_or("")) ||
+        reserved.contains(&label) ||
+        storage.list_saved_history_views()?.iter().any(|view| view.hotkey.as_deref() == Some(label)) ||
+        actions::list_actions(storage)?.iter().any(|action| {
+            action.source == actions::ActionSource::Script &&
+                actions::normalize_shortcut_string(action.shortcut.as_deref())
+                    .is_some_and(|shortcut| shortcut.split(", ").next() == Some(label))
+        })
+    {
+        return Err("Choose an unused modified key for image OCR, for example Ctrl+Alt+O.".into());
+    }
+    Ok(())
 }
 
 #[cfg(not(test))]
@@ -3752,6 +3796,17 @@ fn run_action(
     previous_window: State<'_, window_focus::PreviousWindow>,
     request: actions::RunActionRequest,
 ) -> actions::ActionRunResult {
+    // Extraction must run on a worker, even if an older renderer calls this command.
+    if actions::is_image_ocr_action(&request.action_id) {
+        return actions::ActionRunResult {
+            action_id: request.action_id,
+            status: actions::ActionRunStatus::Failed,
+            message: "Use the image OCR command.".into(),
+            toasts: Vec::new(),
+            effects: Vec::new(),
+            verification: None,
+        };
+    }
     actions::run_action(
         &app,
         Some(&window),
@@ -3760,6 +3815,67 @@ fn run_action(
         &previous_window,
         request,
     )
+}
+
+#[cfg(not(test))]
+#[tauri::command]
+async fn run_image_ocr_action(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    request: actions::RunActionRequest,
+) -> Result<actions::ActionRunResult, String> {
+    require_surface_window(&window, &[MAIN_WINDOW_LABEL, ITEM_PREVIEW_WINDOW_LABEL], "run_image_ocr_action")?;
+    if !actions::is_image_ocr_action(&request.action_id) {
+        return Err("Unknown OCR action.".into());
+    }
+    if window.label() == ITEM_PREVIEW_WINDOW_LABEL {
+        let [id] = request.context.selected_item_ids.as_slice() else {
+            return Err("Select one image to run OCR.".into());
+        };
+        require_current_ocr_preview(&app, *id)?;
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let storage = app.state::<storage::AppStorage>();
+        let suppression = app.state::<clipboard::SelfWriteSuppression>();
+        let previous_window = app.state::<window_focus::PreviousWindow>();
+        actions::run_action(&app, None, &storage, &suppression, &previous_window, request)
+    })
+    .await
+    .map_err(|_| "Local OCR worker failed.".into())
+}
+
+#[cfg(not(test))]
+fn require_current_ocr_preview(app: &tauri::AppHandle, item_id: i64) -> Result<(), String> {
+    if app.state::<ItemPreviewState>().latest()?.is_some_and(|item| {
+        item.item_id == item_id && item.content_kind == "image"
+    }) {
+        Ok(())
+    } else {
+        Err("That image is no longer in the preview.".into())
+    }
+}
+
+#[cfg(not(test))]
+#[tauri::command]
+async fn load_item_preview_ocr(
+    window: tauri::WebviewWindow,
+    app: tauri::AppHandle,
+    storage: State<'_, storage::AppStorage>,
+    item_id: i64,
+) -> Result<Option<String>, String> {
+    require_surface_window(&window, &[ITEM_PREVIEW_WINDOW_LABEL], "load_item_preview_ocr")?;
+    require_current_ocr_preview(&app, item_id)?;
+    let storage = storage.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || storage.image_ocr_text(item_id))
+        .await
+        .map_err(|_| "Could not load extracted text.".to_string())?
+}
+
+#[cfg(not(test))]
+#[tauri::command]
+fn local_ocr_availability(window: tauri::WebviewWindow) -> Result<Option<String>, String> {
+    require_surface_window(&window, &[SETTINGS_WINDOW_LABEL], "local_ocr_availability")?;
+    Ok(image_ocr::availability_error())
 }
 
 #[cfg(not(test))]
@@ -4333,6 +4449,9 @@ pub fn run() {
             refresh_script_action_cache,
             list_script_action_diagnostics,
             run_action,
+            run_image_ocr_action,
+            load_item_preview_ocr,
+            local_ocr_availability,
             handle_compound_hotkey_step,
             clear_compound_hotkey_pending,
             get_compound_hotkey_pending,

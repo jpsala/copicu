@@ -1854,6 +1854,15 @@ function SettingsPanel({
   const [activeSection, setActiveSection] = useState<SettingSection>(initialSettingsSection);
   const [sharingFeedOpen, setSharingFeedOpen] = useState(false);
   const [exportFolderError, setExportFolderError] = useState("");
+  const [ocrUnavailable, setOcrUnavailable] = useState<string | null | undefined>(undefined);
+
+  useEffect(() => {
+    let active = true;
+    void invoke<string | null>("local_ocr_availability")
+      .then((reason) => { if (active) setOcrUnavailable(reason); })
+      .catch(() => { if (active) setOcrUnavailable("Could not check whether local OCR is available."); });
+    return () => { active = false; };
+  }, [activeSection]);
   const normalizedQuery = query.trim().toLocaleLowerCase();
   const visible = (section: SettingSection, label: string, description: string) =>
     normalizedQuery.length === 0 ||
@@ -1883,6 +1892,7 @@ function SettingsPanel({
     .join(" ");
   const generalSearchText = [
     "clipboard capture pause monitoring new clipboard changes",
+    "extract text automatically from new images local OCR",
     "export destination folder save files default destination folder",
     "open destination folder after saving",
     "AI export names generate export names with AI export naming model load export models",
@@ -1904,6 +1914,8 @@ function SettingsPanel({
     draft.picker.pinToggleShortcut,
     draft.picker.settingsShortcut,
     draft.picker.externalEditorShortcut,
+    draft.picker.imageOcrShortcut,
+    "extract copy text image OCR shortcut",
     "F8",
     "pin",
     "stay open",
@@ -2177,6 +2189,19 @@ function SettingsPanel({
                     />
                   </SettingRow>
                 ) : null}
+                {visible("general", "Extract text automatically from new images", "Local OCR clipboard capture") ? (
+                  <SettingRow
+                    label="Automatic image OCR"
+                    description={ocrUnavailable ?? "Recognize new images on this PC after capture. Saves searchable text without changing the clipboard."}
+                  >
+                    <UiSwitch
+                      label="Extract text automatically from new images"
+                      checked={draft.general.autoImageOcr}
+                      disabled={!draft.general.autoImageOcr && ocrUnavailable !== null}
+                      onChange={(checked) => onDraftChange({ ...draft, general: { ...draft.general, autoImageOcr: checked } })}
+                    />
+                  </SettingRow>
+                ) : null}
                 {visible("general", "Export destination folder", "Save files default destination folder") ? (
                   <SettingRow label="Export destination folder" description="Optional starting folder for Save selection as files. The destination is always confirmed. Choosing another folder does not change this setting.">
                     <div style={{ display: "grid", gap: 8 }}>
@@ -2260,7 +2285,7 @@ function SettingsPanel({
                 {visible("hotkeys", "Shortcut summary", "Global local script editable inventory") ? (
                   <SettingRow label="Shortcut summary" description="Current hotkey surface across the app and discovered scripts.">
                     <div className="action-summary" aria-label="Hotkey summary">
-                      <UiBadge className="settings-summary-badge" variant="light">6 editable app shortcuts</UiBadge>
+                      <UiBadge className="settings-summary-badge" variant="light">7 editable app shortcuts</UiBadge>
                       <UiBadge className="settings-summary-badge" variant="light">6 picker shortcuts</UiBadge>
                       <UiBadge className="settings-summary-badge" variant="light">
                         {scriptActions.filter((action) => Boolean(normalizeShortcutString(action.shortcut ?? ""))).length} script shortcuts
@@ -2268,7 +2293,7 @@ function SettingsPanel({
                     </div>
                   </SettingRow>
                 ) : null}
-                {visible("hotkeys", "App shortcuts", `picker paste next paste queue command palette ai toggle enter shift enter f2 ${draft.general.globalShortcut} ${draft.general.pasteNextShortcut}`) ? (
+                {visible("hotkeys", "App shortcuts", `picker paste next paste queue command palette ai toggle enter shift enter f2 image OCR shortcut extract copy image text ${draft.general.globalShortcut} ${draft.general.pasteNextShortcut} ${draft.picker.imageOcrShortcut}`) ? (
                   <SettingRow
                     label="App shortcuts"
                     description="Editable only for shortcuts persisted in Settings. Renderer-local shortcuts stay read-only here."
@@ -2290,6 +2315,8 @@ function SettingsPanel({
                         })
                       }
                       externalEditorShortcut={draft.picker.externalEditorShortcut}
+                      imageOcrShortcut={draft.picker.imageOcrShortcut}
+                      onImageOcrShortcutChange={(imageOcrShortcut) => onDraftChange({ ...draft, picker: { ...draft.picker, imageOcrShortcut } })}
                       shortcutStatus={shortcutStatus}
                       onPickerShortcutChange={(globalShortcut) =>
                         onDraftChange({
@@ -3473,6 +3500,8 @@ function AppShortcutInventory({
   pinShortcut,
   settingsShortcut,
   externalEditorShortcut,
+  imageOcrShortcut,
+  onImageOcrShortcutChange,
   shortcutStatus,
   onPickerShortcutChange,
   onInboxShortcutChange,
@@ -3487,6 +3516,8 @@ function AppShortcutInventory({
   pinShortcut: string;
   settingsShortcut: string;
   externalEditorShortcut: string;
+  imageOcrShortcut: string;
+  onImageOcrShortcutChange: (value: string) => void;
   shortcutStatus: AppShortcutStatus | null;
   onPickerShortcutChange: (value: string) => void;
   onPasteNextShortcutChange: (value: string) => void;
@@ -3612,6 +3643,24 @@ function AppShortcutInventory({
           allowSequences={false}
           helpText="Optional. Leave blank to disable the global shortcut."
           onChange={onExternalEditorShortcutChange}
+        />
+      </section>
+
+      <section className="hotkey-inventory-item">
+        <div className="hotkey-inventory-copy">
+          <div className="hotkey-inventory-header">
+            <strong>Extract &amp; copy text from the active image</strong>
+            <ReadOnlyStatus value="Picker local" tone="success" />
+          </div>
+          <p>Saves recognized text on the image and copies it to the clipboard.</p>
+        </div>
+        <HotkeyField
+          required={false}
+          label="Image OCR shortcut"
+          value={imageOcrShortcut}
+          allowSequences={false}
+          helpText="Optional. Works only while using the picker."
+          onChange={onImageOcrShortcutChange}
         />
       </section>
 

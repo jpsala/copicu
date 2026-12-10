@@ -221,6 +221,11 @@ fn annotate_global_shortcut_diagnostics(
 }
 
 #[cfg(not(test))]
+pub(crate) fn is_image_ocr_action(id: &str) -> bool {
+    matches!(id, builtin::EXTRACT_IMAGE_TEXT_ID | builtin::COPY_IMAGE_TEXT_ID)
+}
+
+#[cfg(not(test))]
 pub fn run_action<R: Runtime + 'static>(
     app: &AppHandle<R>,
     window: Option<&WebviewWindow<R>>,
@@ -328,6 +333,16 @@ pub fn run_action_with_clipboard_sequence<R: Runtime + 'static>(
             effects: Vec::new(),
             verification: None,
         }),
+        builtin::EXTRACT_IMAGE_TEXT_ID | builtin::COPY_IMAGE_TEXT_ID => {
+            builtin::run_image_ocr(app, storage, suppression, &request).map(|message| {
+                ScriptOrBuiltinRun {
+                    message,
+                    toasts: Vec::new(),
+                    effects: Vec::new(),
+                    verification: None,
+                }
+            })
+        }
         builtin::SHARED_SEND_ACTIVE_ID | builtin::SHARED_SEND_CLIPBOARD_ID => {
             shared_publish_builtin(storage, &request, clipboard_sequence).map(|message| {
                 ScriptOrBuiltinRun {

@@ -213,6 +213,8 @@ struct PostCaptureProcessor<R: Runtime> {
     storage: crate::storage::AppStorage,
     suppression: SelfWriteSuppression,
     previous_window: crate::window_focus::PreviousWindow,
+    #[cfg(not(test))]
+    auto_ocr: Option<SyncSender<i64>>,
 }
 
 impl<R: Runtime> TextClipboardHandler<R> {
@@ -228,11 +230,13 @@ impl<R: Runtime> TextClipboardHandler<R> {
         pending_inbox: Arc<Mutex<Option<PendingInboxCapture>>>,
     ) -> clipboard_rs::Result<Self> {
         let (post_capture, receiver) = mpsc::sync_channel::<PostCaptureJob>(128);
-        let processor = PostCaptureProcessor {
+        let mut processor = PostCaptureProcessor {
             app: app.clone(),
             storage: storage.clone(),
             suppression: suppression.clone(),
             previous_window,
+            #[cfg(not(test))]
+            auto_ocr: None,
         };
         thread::Builder::new()
             .name("copicu-clipboard-post-capture".into())
@@ -652,7 +656,33 @@ impl<R: Runtime> TextClipboardHandler<R> {
 }
 
 impl<R: Runtime> PostCaptureProcessor<R> {
-    fn process(&self, job: PostCaptureJob) {
+    #[cfg(not(test))]
+    fn queue_auto_ocr(&mut self, id: i64) {
+        if !self.storage.image_auto_ocr_enabled().unwrap_or(false) {
+            return;
+        }
+        if self.auto_ocr.is_none() {
+            let (sender, receiver) = mpsc::sync_channel::<i64>(16);
+            let app = self.app.clone();
+            let storage = self.storage.clone();
+            if thread::Builder::new().name("copicu-auto-ocr".into()).spawn(move || {
+                while let Ok(id) = receiver.recv() {
+                    // The automatic worker has no clipboard writer and never opens a surface.
+                    if matches!(crate::image_ocr::extract_after_capture(&storage, id), Ok(true)) {
+                        let _ = app.emit(HISTORY_CHANGED_EVENT, serde_json::json!({ "itemIds": [id] }));
+                    }
+                }
+            }).is_err() {
+                return;
+            }
+            self.auto_ocr = Some(sender);
+        }
+        if let Some(sender) = &self.auto_ocr {
+            let _ = sender.try_send(id);
+        }
+    }
+
+    fn process(&mut self, job: PostCaptureJob) {
         let Ok(item) = self.storage.get_item(job.item_id) else {
             return;
         };
@@ -661,6 +691,10 @@ impl<R: Runtime> PostCaptureProcessor<R> {
         }
         if job.content_kind == "text" {
             self.apply_builtin_enrichment(job.item_id, item.text(), &job.normalized_hash);
+        }
+        #[cfg(not(test))]
+        if job.content_kind == "image" {
+            self.queue_auto_ocr(job.item_id);
         }
         self.run_clipboard_change_actions(job.item_id);
         if let Err(error) = self.app.emit(

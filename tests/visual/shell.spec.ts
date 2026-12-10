@@ -437,6 +437,7 @@ type MockTauriOptions = {
   defaultExcludedSearchScopes?: Exclude<SearchScope, "all">[];
   searchTriggerUpdateDelayMs?: number;
   previewShortcut?: string;
+  imageOcrShortcut?: string;
   imageHoverPreview?: AppSettings["appearance"]["imageHoverPreview"];
   settingsLoadDelayMs?: number;
   settingsUpdateDelaySequenceMs?: number[];
@@ -1145,6 +1146,7 @@ async function mockTauriInvoke(
         defaultExcludedSearchScopes: mockOptions.defaultExcludedSearchScopes ?? [],
         previewShortcut: mockOptions.previewShortcut ?? "Alt+Enter",
         externalEditorShortcut: "",
+        imageOcrShortcut: mockOptions.imageOcrShortcut ?? "",
       },
       history: {
         retentionCount: 1000,
@@ -1472,6 +1474,22 @@ async function mockTauriInvoke(
                 diagnostics: [],
                 logging: null,
               },
+              ...[
+                ["builtin.extractImageText", "Extract & copy text (local OCR)"],
+                ["builtin.copyImageText", "Copy OCR text"],
+              ].map(([id, title]) => ({
+                id,
+                title,
+                description: title,
+                triggers: id === "builtin.extractImageText" ? ["itemMenu", "commandPalette", "localShortcut"] : ["itemMenu", "commandPalette"],
+                input: { source: "pickerSelection", selection: "one", kinds: ["image"], mime: null, query: null },
+                capabilities: ["history:read-content"],
+                builtin: true,
+                source: "builtin",
+                script: null,
+                diagnostics: [],
+                logging: null,
+              })),
             ];
             if (cmd === "list_actions") {
               // Public demo fixtures show built-ins, not internal registry-test scripts.
@@ -1542,6 +1560,16 @@ async function mockTauriInvoke(
             return null;
           case "refresh_script_action_cache":
             return await (window as any).__TAURI_INTERNALS__.invoke("list_actions");
+          case "local_ocr_availability":
+            return null;
+          case "load_item_preview_ocr":
+            return (window as any).__copicuTestOcr?.[args.itemId] ?? null;
+          case "run_image_ocr_action":
+            if (args.request.actionId === "builtin.extractImageText") {
+              (window as any).__copicuTestOcr ??= {};
+              (window as any).__copicuTestOcr[args.request.context.selectedItemIds[0]] = "Factura: KIWI 765432";
+            }
+            return { actionId: args.request.actionId, status: "completed", message: "Action completed", toasts: [], effects: [] };
           case "run_action":
             return {
               actionId: args.request.actionId,
@@ -7414,6 +7442,28 @@ test("image context menu prioritizes preview and metadata without text editing",
   await expect(more.getByRole("menuitem", { name: "Edit externally", exact: true })).toHaveCount(0);
 });
 
+test("local OCR sends only the selected image ID from its menu and palette", async ({ page }) => {
+  const image = syntheticCompactPreviewHistory[2];
+  await mockTauriInvoke(page, [image]);
+  await gotoShell(page);
+  await page.locator(".feed-item").first().click({ button: "right" });
+  const more = await openItemSubmenu(page, "More actions");
+  await more.getByRole("menuitem", { name: "Extract & copy text (local OCR)", exact: true }).click();
+  await expect(page.getByText("Action completed", { exact: true })).toBeVisible();
+
+  await page.keyboard.press("Control+K");
+  const palette = page.getByRole("dialog", { name: "Command palette" });
+  await palette.getByRole("option", { name: /Copy OCR text/ }).click();
+  const requests = await page.evaluate(() => (window as any).__copicuTestInvocations
+    .filter((call: any) => call.cmd === "run_image_ocr_action")
+    .map((call: any) => call.args.request));
+  expect(requests).toMatchObject([
+    { actionId: "builtin.extractImageText", context: { trigger: "itemMenu", selectedItemIds: [image.id] } },
+    { actionId: "builtin.copyImageText", context: { trigger: "commandPalette", selectedItemIds: [image.id] } },
+  ]);
+  expect(JSON.stringify(requests)).not.toContain("data:image");
+});
+
 test("item context menu keeps touch targets and opens submenus by tapping", async ({ browser, baseURL }) => {
   const context = await browser.newContext({ baseURL, viewport: { width: 420, height: 640 }, hasTouch: true });
   const page = await context.newPage();
@@ -7466,6 +7516,21 @@ test("built-in action uses ids only and shows stacked toast", async ({ page }) =
   expect(request.actionId).toBe("builtin.joinSelected");
   expect(request.context.selectedItemIds).toEqual([101, 102]);
   expect(JSON.stringify(request)).not.toContain("COPICU_SYNTH");
+});
+
+test("local OCR shortcut acts only once on the active image", async ({ page }) => {
+  const image = syntheticCompactPreviewHistory[2];
+  await mockTauriInvoke(page, [image, syntheticLongHistory[1]], null, { imageOcrShortcut: "Ctrl+Alt+O" });
+  await gotoShell(page);
+  await page.getByRole("group", { name: /COPICU_SYNTH_LONG_SINGLE_LINE/ }).click();
+  await page.keyboard.press("Control+Alt+o");
+  const calls = () => page.evaluate(() => (window as any).__copicuTestInvocations.filter((call: any) => call.cmd === "run_image_ocr_action"));
+  expect(await calls()).toHaveLength(0);
+  await page.locator(`#history-item-${image.id}`).click();
+  await page.keyboard.press("Control+Alt+o");
+  await expect.poll(calls).toMatchObject([
+    { args: { request: { actionId: "builtin.extractImageText", context: { trigger: "localShortcut", selectedItemIds: [image.id] } } } },
+  ]);
 });
 
 test("command palette runs ready built-in and script actions", async ({ page }) => {
@@ -8249,7 +8314,7 @@ test("settings panel is searchable and saves theme", async ({ page }) => {
   await page.getByLabel("Search settings").fill("automatic updates");
   await expect(page.getByRole("switch", { name: "Automatic updates" })).toBeChecked();
   await page.getByLabel("Search settings").fill("scripts");
-  await expect(page.getByLabel("Discovered actions summary")).toContainText("3 built-in");
+  await expect(page.getByLabel("Discovered actions summary")).toContainText("5 built-in");
   await expect(page.getByLabel("Discovered actions summary")).toContainText("7 scripts");
   await expect(page.getByLabel("Discovered actions summary")).toContainText("2 diagnostics");
   await expect(page.getByLabel("Script registry")).toContainText("003-join-selected-with-log-name.ts");
@@ -9344,6 +9409,22 @@ test("item preview swaps thumbnail for the full image and exposes zoom reset", a
   await expect(page.getByText("100%", { exact: true })).toBeVisible();
 });
 
+test("local OCR preview can extract, read and copy text without leaving the image", async ({ page }) => {
+  await mockTauriInvoke(page, [syntheticCompactPreviewHistory[2]]);
+  await gotoShell(page, "/?window=item-preview");
+  await expect(page.getByRole("img", { name: "Full clipboard item" })).toBeVisible();
+  await page.getByRole("button", { name: "Extracted text", exact: true }).click();
+  await expect(page.getByText(/No extracted text yet/)).toBeVisible();
+  await page.getByRole("button", { name: "Extract & copy text", exact: true }).click();
+  await expect(page.getByText("Factura: KIWI 765432", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Copy text", exact: true }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).__copicuTestInvocations
+    .filter((entry: any) => entry.cmd === "run_image_ocr_action")
+    .map((entry: any) => entry.args.request.actionId))).toEqual(["builtin.extractImageText", "builtin.copyImageText"]);
+  await page.getByRole("button", { name: "Image", exact: true }).click();
+  await expect(page.getByRole("img", { name: "Full clipboard item" })).toBeVisible();
+});
+
 test("item preview shows complete plain text", async ({ page }) => {
   const fullText = `${"complete line\n".repeat(220)}COPICU_TEXT_END`;
   await mockTauriInvoke(page, [{
@@ -9359,6 +9440,21 @@ test("item preview shows complete plain text", async ({ page }) => {
   await gotoShell(page, "/?window=item-preview");
 
   await expect(page.locator(".item-preview-text")).toContainText("COPICU_TEXT_END");
+});
+
+test("local OCR settings expose an opt-in switch and a picker shortcut", async ({ page }) => {
+  await mockTauriInvoke(page);
+  await gotoShell(page, "/?window=settings");
+  const auto = page.getByRole("switch", { name: "Extract text automatically from new images" });
+  await expect(auto).not.toBeChecked();
+  await auto.check();
+  await expect(auto).toBeChecked();
+  await page.getByLabel("Search settings").fill("OCR shortcut");
+  const field = page.getByLabel("Image OCR shortcut manual value");
+  await expect(field).toHaveValue("");
+  await field.fill("Ctrl+Alt+O");
+  await field.press("Enter");
+  await expect(page.getByLabel("Image OCR shortcut", { exact: true })).toContainText("Ctrl");
 });
 
 test("settings about section shows version and updater status", async ({ page }) => {
